@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -43,7 +44,9 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String ALLOWED_DOMAIN = "https://ujian.smkkbinus.sch.id";
     private static final String SECRET_UA = "SMKBINUS-EXAM-2026";
-    private static final String PIN_PENGAWAS = "2026";
+
+    // PIN bawaan sebelum terhubung ke server (otomatis tertimpa PIN dari Apps Script saat QR dipindai)
+    private String currentPinPengawas = "2026";
 
     private FrameLayout rootContainer;
     private LinearLayout homeLayout;
@@ -265,7 +268,7 @@ public class MainActivity extends AppCompatActivity {
         btnUnlock.setLayoutParams(unlockParams);
         btnUnlock.setBackground(btnBg);
         btnUnlock.setOnClickListener(v -> {
-            if (PIN_PENGAWAS.equals(inputPin.getText().toString().trim())) {
+            if (currentPinPengawas.equals(inputPin.getText().toString().trim())) {
                 inputPin.setText("");
                 unlockScreen();
             } else {
@@ -284,6 +287,9 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setUserAgentString(settings.getUserAgentString() + " " + SECRET_UA);
+
+        // Jembatan penerima PIN terbaru dari Apps Script
+        webView.addJavascriptInterface(new ExamBridge(), "AndroidExam");
 
         CookieManager.getInstance().setAcceptCookie(true);
 
@@ -314,6 +320,15 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
         });
+    }
+
+    private class ExamBridge {
+        @JavascriptInterface
+        public void setPin(String newPin) {
+            if (newPin != null && !newPin.trim().isEmpty()) {
+                currentPinPengawas = newPin.trim();
+            }
+        }
     }
 
     private void checkSecurityAndScan() {
@@ -384,7 +399,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        // Jika menekan Home / pindah aplikasi saat dialog keluar terbuka, tetap dianggap pelanggaran
         if (isExamActive && !isLocked) {
             triggerLockdown();
         }
