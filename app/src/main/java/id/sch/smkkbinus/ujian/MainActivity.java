@@ -53,6 +53,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isExamActive = false;
     private boolean isLocked = false;
+    private boolean isExitDialogShowing = false;
     private Handler watchdogHandler;
     private ToneGenerator toneGenerator;
 
@@ -94,12 +95,14 @@ public class MainActivity extends AppCompatActivity {
         buildUserInterface();
         setContentView(rootContainer);
 
-        // Cegah tombol Back menutup aplikasi saat ujian berjalan
+        // Tombol Back memunculkan konfirmasi keluar (tanpa PIN jika bukan pelanggaran)
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (isExamActive) {
-                    showExitPinDialog();
+                if (isLocked) {
+                    Toast.makeText(MainActivity.this, "Layar terkunci! Minta Pengawas memasukkan PIN.", Toast.LENGTH_SHORT).show();
+                } else if (isExamActive) {
+                    showExitConfirmDialog();
                 } else {
                     finish();
                 }
@@ -199,7 +202,7 @@ public class MainActivity extends AppCompatActivity {
         exitBg.setColor(Color.parseColor("#1E293B"));
         exitBg.setCornerRadius(16f);
         btnExit.setBackground(exitBg);
-        btnExit.setOnClickListener(v -> showExitPinDialog());
+        btnExit.setOnClickListener(v -> showExitConfirmDialog());
         topBar.addView(btnExit);
 
         examLayout.addView(topBar);
@@ -213,7 +216,7 @@ public class MainActivity extends AppCompatActivity {
         examLayout.addView(webView);
         rootContainer.addView(examLayout);
 
-        // ==================== 3. LAYAR KUNCI PELANGGARAN ====================
+        // ==================== 3. LAYAR KUNCI PELANGGARAN (WAJIB PIN) ====================
         lockLayout = new LinearLayout(this);
         lockLayout.setOrientation(LinearLayout.VERTICAL);
         lockLayout.setGravity(Gravity.CENTER);
@@ -339,6 +342,7 @@ public class MainActivity extends AppCompatActivity {
         examLayout.setVisibility(View.VISIBLE);
         isExamActive = true;
         isLocked = false;
+        isExitDialogShowing = false;
 
         try {
             startLockTask();
@@ -353,7 +357,7 @@ public class MainActivity extends AppCompatActivity {
         Runnable checkTask = new Runnable() {
             @Override
             public void run() {
-                if (isExamActive && !isLocked) {
+                if (isExamActive && !isLocked && !isExitDialogShowing) {
                     if (!hasWindowFocus()) {
                         triggerLockdown();
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
@@ -372,7 +376,16 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (isExamActive && !isLocked && !hasFocus) {
+        if (isExamActive && !isLocked && !isExitDialogShowing && !hasFocus) {
+            triggerLockdown();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Jika menekan Home / pindah aplikasi saat dialog keluar terbuka, tetap dianggap pelanggaran
+        if (isExamActive && !isLocked) {
             triggerLockdown();
         }
     }
@@ -401,33 +414,31 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void showExitPinDialog() {
-        EditText pinInput = new EditText(this);
-        pinInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        pinInput.setHint("Masukkan PIN Pengawas");
+    private void showExitConfirmDialog() {
+        if (isExitDialogShowing) return;
+        isExitDialogShowing = true;
 
-        new AlertDialog.Builder(this)
-                .setTitle("Keluar dari Ujian")
-                .setMessage("Pastikan jawaban Google Form sudah terkirim. Minta Pengawas memasukkan PIN untuk keluar:")
-                .setView(pinInput)
-                .setPositiveButton("Keluar", (dialog, which) -> {
-                    if (PIN_PENGAWAS.equals(pinInput.getText().toString().trim())) {
-                        isExamActive = false;
-                        isLocked = false;
-                        try {
-                            stopLockTask();
-                        } catch (Exception ignored) {
-                        }
-                        webView.loadUrl("about:blank");
-                        examLayout.setVisibility(View.GONE);
-                        lockLayout.setVisibility(View.GONE);
-                        homeLayout.setVisibility(View.VISIBLE);
-                    } else {
-                        Toast.makeText(this, "PIN Pengawas Salah!", Toast.LENGTH_SHORT).show();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Keluar dari Ujian?")
+                .setMessage("Pastikan Anda sudah menekan tombol KIRIM di bagian bawah Google Form.\n\nJika keluar sekarang, sesi soal ini akan ditutup.")
+                .setPositiveButton("Ya, Keluar", (d, which) -> {
+                    isExitDialogShowing = false;
+                    isExamActive = false;
+                    isLocked = false;
+                    try {
+                        stopLockTask();
+                    } catch (Exception ignored) {
                     }
+                    webView.loadUrl("about:blank");
+                    examLayout.setVisibility(View.GONE);
+                    lockLayout.setVisibility(View.GONE);
+                    homeLayout.setVisibility(View.VISIBLE);
                 })
-                .setNegativeButton("Batal", null)
-                .show();
+                .setNegativeButton("Batal", (d, which) -> isExitDialogShowing = false)
+                .setOnDismissListener(d -> isExitDialogShowing = false)
+                .create();
+
+        dialog.show();
     }
 
     @Override
