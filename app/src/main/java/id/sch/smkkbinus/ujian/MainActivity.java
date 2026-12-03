@@ -14,7 +14,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -45,14 +47,18 @@ public class MainActivity extends AppCompatActivity {
     private static final String ALLOWED_DOMAIN = "https://ujian.smkkbinus.sch.id";
     private static final String SECRET_UA = "SMKBINUS-EXAM-2026";
 
-    // PIN bawaan sebelum terhubung ke server (otomatis tertimpa PIN dari Apps Script saat QR dipindai)
-    private String currentPinPengawas = "2026";
+    private volatile String currentPinPengawas = "2026";
+    private String currentStudentLabel = "PESERTA UJIAN";
 
     private FrameLayout rootContainer;
     private LinearLayout homeLayout;
     private LinearLayout examLayout;
     private LinearLayout lockLayout;
     private WebView webView;
+
+    private TextView barStudentName;
+    private TextView barSubInfo;
+    private TextView lockStudentInfo;
 
     private boolean isExamActive = false;
     private boolean isLocked = false;
@@ -89,7 +95,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Blokir screenshot, rekam layar, dan jendela mengambang (Floatee dll.)
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             getWindow().setHideOverlayWindows(true);
@@ -98,7 +103,6 @@ public class MainActivity extends AppCompatActivity {
         buildUserInterface();
         setContentView(rootContainer);
 
-        // Tombol Back memunculkan konfirmasi keluar (tanpa PIN jika bukan pelanggaran)
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -113,6 +117,20 @@ public class MainActivity extends AppCompatActivity {
         });
 
         startWatchdog();
+    }
+
+    // Sensor khusus HP Android lama: mendeteksi jika ada jendela mengambang (Floatee) menutupi layar
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (isExamActive && !isLocked && !isExitDialogShowing && ev != null) {
+            int flags = ev.getFlags();
+            if ((flags & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0 ||
+                (flags & MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0) {
+                triggerLockdown();
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     private void buildUserInterface() {
@@ -176,34 +194,53 @@ public class MainActivity extends AppCompatActivity {
         homeLayout.addView(card);
         rootContainer.addView(homeLayout);
 
-        // ==================== 2. LAYAR UJIAN (WEBVIEW) ====================
+        // ==================== 2. LAYAR UJIAN (BAR KUNING CERAH + WEBVIEW) ====================
         examLayout = new LinearLayout(this);
         examLayout.setOrientation(LinearLayout.VERTICAL);
         examLayout.setVisibility(View.GONE);
 
+        // Bar Kuning Emas Terang (#FACC15) agar tetap mencolok meski layar diredupkan
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#081330"));
-        topBar.setPadding(32, 18, 32, 18);
+        topBar.setBackgroundColor(Color.parseColor("#FACC15"));
+        topBar.setPadding(36, 22, 28, 22);
 
-        TextView barTitle = new TextView(this);
-        barTitle.setText("SMK BINUS • MODE UJIAN AKTIF");
-        barTitle.setTextColor(Color.parseColor("#FACC15"));
-        barTitle.setTextSize(12f);
-        barTitle.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        barTitle.setLayoutParams(titleParams);
-        topBar.addView(barTitle);
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        infoParams.setMargins(0, 0, 16, 0);
+        infoCol.setLayoutParams(infoParams);
+
+        barStudentName = new TextView(this);
+        barStudentName.setText("ISI IDENTITAS PESERTA");
+        barStudentName.setTextColor(Color.parseColor("#090D16"));
+        barStudentName.setTextSize(16f);
+        barStudentName.setTypeface(null, Typeface.BOLD);
+        barStudentName.setSingleLine(true);
+        barStudentName.setEllipsize(TextUtils.TruncateAt.END);
+        infoCol.addView(barStudentName);
+
+        barSubInfo = new TextView(this);
+        barSubInfo.setText("SMK BINUS • MODE UJIAN TERKUNCI");
+        barSubInfo.setTextColor(Color.parseColor("#1E293B"));
+        barSubInfo.setTextSize(11f);
+        barSubInfo.setTypeface(null, Typeface.BOLD);
+        barSubInfo.setSingleLine(true);
+        barSubInfo.setEllipsize(TextUtils.TruncateAt.END);
+        infoCol.addView(barSubInfo);
+
+        topBar.addView(infoCol);
 
         Button btnExit = new Button(this);
-        btnExit.setText("Keluar Ujian");
-        btnExit.setTextColor(Color.WHITE);
-        btnExit.setTextSize(11f);
-        btnExit.setPadding(24, 8, 24, 8);
+        btnExit.setText("Keluar");
+        btnExit.setTextColor(Color.parseColor("#FACC15"));
+        btnExit.setTextSize(12f);
+        btnExit.setTypeface(null, Typeface.BOLD);
+        btnExit.setPadding(28, 12, 28, 12);
         GradientDrawable exitBg = new GradientDrawable();
-        exitBg.setColor(Color.parseColor("#1E293B"));
-        exitBg.setCornerRadius(16f);
+        exitBg.setColor(Color.parseColor("#090D16"));
+        exitBg.setCornerRadius(18f);
         btnExit.setBackground(exitBg);
         btnExit.setOnClickListener(v -> showExitConfirmDialog());
         topBar.addView(btnExit);
@@ -235,12 +272,21 @@ public class MainActivity extends AppCompatActivity {
         lockTitle.setGravity(Gravity.CENTER);
         lockLayout.addView(lockTitle);
 
+        lockStudentInfo = new TextView(this);
+        lockStudentInfo.setText("PESERTA UJIAN");
+        lockStudentInfo.setTextColor(Color.parseColor("#FACC15"));
+        lockStudentInfo.setTextSize(15f);
+        lockStudentInfo.setTypeface(null, Typeface.BOLD);
+        lockStudentInfo.setGravity(Gravity.CENTER);
+        lockStudentInfo.setPadding(0, 16, 0, 8);
+        lockLayout.addView(lockStudentInfo);
+
         TextView lockDesc = new TextView(this);
-        lockDesc.setText("Terdeteksi meninggalkan layar ujian atau menyentuh jendela aplikasi lain.\n\nPanggil Pengawas Ruang untuk memasukkan PIN:");
+        lockDesc.setText("Terdeteksi meninggalkan layar ujian atau membuka aplikasi mengambang.\n\nPanggil Pengawas Ruang untuk memasukkan PIN:");
         lockDesc.setTextColor(Color.parseColor("#FECACA"));
         lockDesc.setTextSize(14f);
         lockDesc.setGravity(Gravity.CENTER);
-        lockDesc.setPadding(0, 24, 0, 36);
+        lockDesc.setPadding(0, 12, 0, 36);
         lockLayout.addView(lockDesc);
 
         EditText inputPin = new EditText(this);
@@ -288,7 +334,6 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setUserAgentString(settings.getUserAgentString() + " " + SECRET_UA);
 
-        // Jembatan penerima PIN terbaru dari Apps Script
         webView.addJavascriptInterface(new ExamBridge(), "AndroidExam");
 
         CookieManager.getInstance().setAcceptCookie(true);
@@ -300,13 +345,11 @@ public class MainActivity extends AppCompatActivity {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
 
-                // Blokir klik "Ganti akun" pada Google Form
                 if (host.contains("accounts.google.com")) {
                     Toast.makeText(MainActivity.this, "Fitur ganti akun dinonaktifkan selama ujian!", Toast.LENGTH_SHORT).show();
                     return true;
                 }
 
-                // Izinkan hanya domain ujian sekolah & Google Form
                 if (host.endsWith("smkkbinus.sch.id") ||
                         host.endsWith("google.com") ||
                         host.endsWith("googleapis.com") ||
@@ -328,6 +371,20 @@ public class MainActivity extends AppCompatActivity {
             if (newPin != null && !newPin.trim().isEmpty()) {
                 currentPinPengawas = newPin.trim();
             }
+        }
+
+        @JavascriptInterface
+        public void setExamInfo(String nama, String kelas, String mapel) {
+            runOnUiThread(() -> {
+                String cleanNama = (nama != null && !nama.trim().isEmpty()) ? nama.trim().toUpperCase() : "PESERTA";
+                String cleanKelas = (kelas != null && !kelas.trim().isEmpty()) ? kelas.trim().toUpperCase() : "";
+                String cleanMapel = (mapel != null && !mapel.trim().isEmpty()) ? mapel.trim().toUpperCase() : "UJIAN";
+
+                currentStudentLabel = cleanKelas.isEmpty() ? cleanNama : (cleanNama + " • " + cleanKelas);
+                barStudentName.setText(currentStudentLabel);
+                barSubInfo.setText("SMK BINUS • " + cleanMapel);
+                lockStudentInfo.setText(currentStudentLabel);
+            });
         }
     }
 
@@ -353,11 +410,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startExamSession(String url) {
+        barStudentName.setText("ISI IDENTITAS PESERTA");
+        barSubInfo.setText("SMK BINUS • MODE UJIAN TERKUNCI");
+        currentStudentLabel = "PESERTA UJIAN";
+        lockStudentInfo.setText(currentStudentLabel);
+
         homeLayout.setVisibility(View.GONE);
         examLayout.setVisibility(View.VISIBLE);
         isExamActive = true;
         isLocked = false;
         isExitDialogShowing = false;
+
+        // Kunci kecerahan layar minimal 65% agar bar kuning & soal tidak diredupkan siswa
+        setAppBrightness(0.65f);
 
         try {
             startLockTask();
@@ -365,6 +430,15 @@ public class MainActivity extends AppCompatActivity {
         }
 
         webView.loadUrl(url);
+    }
+
+    private void setAppBrightness(float brightness) {
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = brightness;
+            getWindow().setAttributes(lp);
+        } catch (Exception ignored) {
+        }
     }
 
     private void startWatchdog() {
@@ -439,6 +513,7 @@ public class MainActivity extends AppCompatActivity {
                     isExitDialogShowing = false;
                     isExamActive = false;
                     isLocked = false;
+                    setAppBrightness(-1.0f);
                     try {
                         stopLockTask();
                     } catch (Exception ignored) {
