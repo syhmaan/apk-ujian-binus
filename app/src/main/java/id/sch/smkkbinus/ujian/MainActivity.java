@@ -1,10 +1,12 @@
 package id.sch.smkkbinus.ujian;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -19,6 +21,8 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -43,6 +47,9 @@ import androidx.core.content.ContextCompat;
 
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -107,13 +114,14 @@ public class MainActivity extends AppCompatActivity {
         buildUserInterface();
         setContentView(rootContainer);
 
+        // Blokir total tombol Back dan swipe dari tepi kanan/kiri layar saat ujian berlangsung
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 if (isLocked) {
                     Toast.makeText(MainActivity.this, "Layar terkunci! Minta Pengawas memasukkan PIN.", Toast.LENGTH_SHORT).show();
                 } else if (isExamActive) {
-                    showExitConfirmDialog();
+                    // Diabaikan: keluar hanya bisa melalui tombol Keluar di bar kuning atas
                 } else {
                     finish();
                 }
@@ -123,7 +131,6 @@ public class MainActivity extends AppCompatActivity {
         startWatchdog();
     }
 
-    // Deteksi hanya jika sentuhan benar-benar menembus lapisan jendela mengambang
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev != null && isExamActive && !isLocked && !isExitDialogShowing) {
@@ -138,6 +145,22 @@ public class MainActivity extends AppCompatActivity {
     private void buildUserInterface() {
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(Color.parseColor("#060E24"));
+
+        // Nonaktifkan area gestur swipe tepi kanan & kiri pada Android 10+
+        rootContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int w = right - left;
+                int h = bottom - top;
+                int exclWidth = (int) (48 * getResources().getDisplayMetrics().density);
+                int exclHeight = Math.min(h / 2, (int) (200 * getResources().getDisplayMetrics().density));
+                int topY = (h - exclHeight) / 2;
+
+                List<Rect> rects = new ArrayList<>();
+                rects.add(new Rect(0, topY, exclWidth, topY + exclHeight));
+                rects.add(new Rect(w - exclWidth, topY, w, topY + exclHeight));
+                v.setSystemGestureExclusionRects(rects);
+            }
+        });
 
         // ==================== 1. LAYAR UTAMA (SCAN QR) ====================
         homeLayout = new LinearLayout(this);
@@ -423,9 +446,10 @@ public class MainActivity extends AppCompatActivity {
         isExamActive = true;
         isLocked = false;
         isExitDialogShowing = false;
-        ignoreFocusLossUntil = System.currentTimeMillis() + 1500L;
+        ignoreFocusLossUntil = System.currentTimeMillis() + 3000L;
 
         setAppBrightness(0.65f);
+        enableImmersiveMode();
 
         try {
             startLockTask();
@@ -433,6 +457,42 @@ public class MainActivity extends AppCompatActivity {
         }
 
         webView.loadUrl(url);
+    }
+
+    private void enableImmersiveMode() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                );
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void disableImmersiveMode() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void setAppBrightness(float brightness) {
@@ -479,9 +539,22 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && isExamActive) {
+            enableImmersiveMode();
+        }
         boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
         if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus && !hasFocus) {
             triggerLockdown("Layar merah APK: Keluar layar atau menyentuh aplikasi mengambang.");
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
+        if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus) {
+            triggerLockdown("Layar merah APK: Menekan tombol Home atau menggeser keluar layar.");
+            bringExamToFront();
         }
     }
 
@@ -490,6 +563,17 @@ public class MainActivity extends AppCompatActivity {
         super.onStop();
         if (isExamActive && !isLocked) {
             triggerLockdown("Layar merah APK: Meninggalkan aplikasi ujian.");
+            bringExamToFront();
+        }
+    }
+
+    private void bringExamToFront() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                am.moveTaskToFront(getTaskId(), 0);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -499,7 +583,6 @@ public class MainActivity extends AppCompatActivity {
         lockLayout.setVisibility(View.VISIBLE);
         playAlarmBeep();
 
-        // Sinkronkan setiap layar merah APK ke tab LOG PELANGGARAN di spreadsheet
         if (webView != null) {
             String safeReason = reason.replace("'", "\\'");
             webView.post(() -> webView.evaluateJavascript(
@@ -513,6 +596,7 @@ public class MainActivity extends AppCompatActivity {
         ignoreFocusLossUntil = System.currentTimeMillis() + 2500L;
         isLocked = false;
         lockLayout.setVisibility(View.GONE);
+        enableImmersiveMode();
         if (toneGenerator != null) {
             toneGenerator.stopTone();
         }
@@ -540,6 +624,7 @@ public class MainActivity extends AppCompatActivity {
                     isExamActive = false;
                     isLocked = false;
                     setAppBrightness(-1.0f);
+                    disableImmersiveMode();
                     try {
                         stopLockTask();
                     } catch (Exception ignored) {
@@ -549,8 +634,14 @@ public class MainActivity extends AppCompatActivity {
                     lockLayout.setVisibility(View.GONE);
                     homeLayout.setVisibility(View.VISIBLE);
                 })
-                .setNegativeButton("Batal", (d, which) -> isExitDialogShowing = false)
-                .setOnDismissListener(d -> isExitDialogShowing = false)
+                .setNegativeButton("Batal", (d, which) -> {
+                    isExitDialogShowing = false;
+                    enableImmersiveMode();
+                })
+                .setOnDismissListener(d -> {
+                    isExitDialogShowing = false;
+                    if (isExamActive) enableImmersiveMode();
+                })
                 .create();
 
         dialog.show();
