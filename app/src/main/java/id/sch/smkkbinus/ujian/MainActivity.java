@@ -65,7 +65,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean isExamActive = false;
     private boolean isLocked = false;
     private boolean isExitDialogShowing = false;
-    private boolean lastTouchObscured = false;
     private long ignoreFocusLossUntil = 0L;
 
     private Handler watchdogHandler;
@@ -124,16 +123,12 @@ public class MainActivity extends AppCompatActivity {
         startWatchdog();
     }
 
-    // Sensor sentuhan untuk mendeteksi keberadaan jendela mengambang (Floatee) di Android lama & baru
+    // Deteksi hanya jika sentuhan benar-benar menembus lapisan jendela mengambang
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev != null) {
-            int flags = ev.getFlags();
-            lastTouchObscured = ((flags & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0) ||
-                                ((flags & MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0);
-
-            if (isExamActive && !isLocked && !isExitDialogShowing && lastTouchObscured) {
-                triggerLockdown();
+        if (ev != null && isExamActive && !isLocked && !isExitDialogShowing) {
+            if ((ev.getFlags() & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0) {
+                triggerLockdown("Layar merah APK: Terdeteksi sentuhan melalui jendela mengambang.");
                 return true;
             }
         }
@@ -325,12 +320,6 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
-            // Cegah loop jika aplikasi mengambang (Floatee) masih belum ditutup siswa/pengawas
-            if (lastTouchObscured) {
-                Toast.makeText(this, "Gagal! Tutup / hapus dulu ikon mengambang di layar sebelum buka kunci.", Toast.LENGTH_LONG).show();
-                return;
-            }
-
             inputPin.setText("");
             hideKeyboard(inputPin);
             unlockScreen();
@@ -403,11 +392,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkSecurityAndScan() {
-        if (lastTouchObscured) {
-            Toast.makeText(this, "Tutup aplikasi mengambang di layar terlebih dahulu sebelum scan QR!", Toast.LENGTH_LONG).show();
-            return;
-        }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
             Toast.makeText(this, "Matikan mode Belah Layar (Split-Screen) terlebih dahulu!", Toast.LENGTH_LONG).show();
             return;
@@ -478,9 +462,9 @@ public class MainActivity extends AppCompatActivity {
                 boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
                 if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus) {
                     if (!hasWindowFocus()) {
-                        triggerLockdown();
+                        triggerLockdown("Layar merah APK: Keluar layar atau menyentuh aplikasi mengambang.");
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
-                        triggerLockdown();
+                        triggerLockdown("Layar merah APK: Terdeteksi mode belah layar (Split-Screen).");
                     }
                 }
                 if (isLocked) {
@@ -497,7 +481,7 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
         if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus && !hasFocus) {
-            triggerLockdown();
+            triggerLockdown("Layar merah APK: Keluar layar atau menyentuh aplikasi mengambang.");
         }
     }
 
@@ -505,14 +489,24 @@ public class MainActivity extends AppCompatActivity {
     protected void onStop() {
         super.onStop();
         if (isExamActive && !isLocked) {
-            triggerLockdown();
+            triggerLockdown("Layar merah APK: Meninggalkan aplikasi ujian.");
         }
     }
 
-    private void triggerLockdown() {
+    private void triggerLockdown(String reason) {
+        if (isLocked) return;
         isLocked = true;
         lockLayout.setVisibility(View.VISIBLE);
         playAlarmBeep();
+
+        // Sinkronkan setiap layar merah APK ke tab LOG PELANGGARAN di spreadsheet
+        if (webView != null) {
+            String safeReason = reason.replace("'", "\\'");
+            webView.post(() -> webView.evaluateJavascript(
+                    "if(typeof sendViolationLog==='function'){sendViolationLog('" + safeReason + "');}",
+                    null
+            ));
+        }
     }
 
     private void unlockScreen() {
