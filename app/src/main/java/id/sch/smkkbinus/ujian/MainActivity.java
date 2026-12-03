@@ -2,6 +2,7 @@ package id.sch.smkkbinus.ujian;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -19,6 +20,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -63,6 +65,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean isExamActive = false;
     private boolean isLocked = false;
     private boolean isExitDialogShowing = false;
+    private boolean lastTouchObscured = false;
+    private long ignoreFocusLossUntil = 0L;
+
     private Handler watchdogHandler;
     private ToneGenerator toneGenerator;
 
@@ -119,13 +124,15 @@ public class MainActivity extends AppCompatActivity {
         startWatchdog();
     }
 
-    // Sensor khusus HP Android lama: mendeteksi jika ada jendela mengambang (Floatee) menutupi layar
+    // Sensor sentuhan untuk mendeteksi keberadaan jendela mengambang (Floatee) di Android lama & baru
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (isExamActive && !isLocked && !isExitDialogShowing && ev != null) {
+        if (ev != null) {
             int flags = ev.getFlags();
-            if ((flags & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0 ||
-                (flags & MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0) {
+            lastTouchObscured = ((flags & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0) ||
+                                ((flags & MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0);
+
+            if (isExamActive && !isLocked && !isExitDialogShowing && lastTouchObscured) {
                 triggerLockdown();
                 return true;
             }
@@ -199,7 +206,6 @@ public class MainActivity extends AppCompatActivity {
         examLayout.setOrientation(LinearLayout.VERTICAL);
         examLayout.setVisibility(View.GONE);
 
-        // Bar Kuning Emas Terang (#FACC15) agar tetap mencolok meski layar diredupkan
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -282,11 +288,11 @@ public class MainActivity extends AppCompatActivity {
         lockLayout.addView(lockStudentInfo);
 
         TextView lockDesc = new TextView(this);
-        lockDesc.setText("Terdeteksi meninggalkan layar ujian atau membuka aplikasi mengambang.\n\nPanggil Pengawas Ruang untuk memasukkan PIN:");
+        lockDesc.setText("1. Tutup / seret ke tanda X jika masih ada jendela mengambang di layar.\n2. Panggil Pengawas Ruang untuk memasukkan PIN:");
         lockDesc.setTextColor(Color.parseColor("#FECACA"));
-        lockDesc.setTextSize(14f);
+        lockDesc.setTextSize(13.5f);
         lockDesc.setGravity(Gravity.CENTER);
-        lockDesc.setPadding(0, 12, 0, 36);
+        lockDesc.setPadding(0, 12, 0, 32);
         lockLayout.addView(lockDesc);
 
         EditText inputPin = new EditText(this);
@@ -314,12 +320,20 @@ public class MainActivity extends AppCompatActivity {
         btnUnlock.setLayoutParams(unlockParams);
         btnUnlock.setBackground(btnBg);
         btnUnlock.setOnClickListener(v -> {
-            if (currentPinPengawas.equals(inputPin.getText().toString().trim())) {
-                inputPin.setText("");
-                unlockScreen();
-            } else {
+            if (!currentPinPengawas.equals(inputPin.getText().toString().trim())) {
                 Toast.makeText(this, "PIN Pengawas Salah!", Toast.LENGTH_SHORT).show();
+                return;
             }
+
+            // Cegah loop jika aplikasi mengambang (Floatee) masih belum ditutup siswa/pengawas
+            if (lastTouchObscured) {
+                Toast.makeText(this, "Gagal! Tutup / hapus dulu ikon mengambang di layar sebelum buka kunci.", Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            inputPin.setText("");
+            hideKeyboard(inputPin);
+            unlockScreen();
         });
         lockLayout.addView(btnUnlock);
 
@@ -389,6 +403,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkSecurityAndScan() {
+        if (lastTouchObscured) {
+            Toast.makeText(this, "Tutup aplikasi mengambang di layar terlebih dahulu sebelum scan QR!", Toast.LENGTH_LONG).show();
+            return;
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
             Toast.makeText(this, "Matikan mode Belah Layar (Split-Screen) terlebih dahulu!", Toast.LENGTH_LONG).show();
             return;
@@ -420,8 +439,8 @@ public class MainActivity extends AppCompatActivity {
         isExamActive = true;
         isLocked = false;
         isExitDialogShowing = false;
+        ignoreFocusLossUntil = System.currentTimeMillis() + 1500L;
 
-        // Kunci kecerahan layar minimal 65% agar bar kuning & soal tidak diredupkan siswa
         setAppBrightness(0.65f);
 
         try {
@@ -441,12 +460,23 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void hideKeyboard(View view) {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && view != null) {
+                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void startWatchdog() {
         watchdogHandler = new Handler(Looper.getMainLooper());
         Runnable checkTask = new Runnable() {
             @Override
             public void run() {
-                if (isExamActive && !isLocked && !isExitDialogShowing) {
+                boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
+                if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus) {
                     if (!hasWindowFocus()) {
                         triggerLockdown();
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
@@ -465,7 +495,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (isExamActive && !isLocked && !isExitDialogShowing && !hasFocus) {
+        boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
+        if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus && !hasFocus) {
             triggerLockdown();
         }
     }
@@ -485,6 +516,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void unlockScreen() {
+        ignoreFocusLossUntil = System.currentTimeMillis() + 2500L;
         isLocked = false;
         lockLayout.setVisibility(View.GONE);
         if (toneGenerator != null) {
