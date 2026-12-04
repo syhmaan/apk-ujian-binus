@@ -3,6 +3,8 @@ package id.sch.smkkbinus.ujian;
 import android.Manifest;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -19,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.view.ActionMode;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -56,7 +59,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String ALLOWED_DOMAIN = "https://ujian.smkkbinus.sch.id";
     private static final String SECRET_UA = "SMKBINUS-EXAM-2026";
-    private static final int APP_VERSION = 2; // Naikkan ke 3, 4, dst. tiap kali update keamanan APK
+    private static final int APP_VERSION = 3; // Naikkan ke 4, 5, dst. tiap kali update keamanan APK
 
     private volatile String currentPinPengawas = "2026";
     private volatile boolean openedFromLink = false;
@@ -79,6 +82,14 @@ public class MainActivity extends AppCompatActivity {
 
     private Handler watchdogHandler;
     private ToneGenerator toneGenerator;
+    private ClipboardManager clipboardManager;
+    private boolean isClearingClipboard = false;
+
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
+        if (isExamActive && !isClearingClipboard) {
+            clearClipboard();
+        }
+    };
 
     private final ActivityResultLauncher<ScanOptions> qrLauncher = registerForActivityResult(
             new ScanContract(),
@@ -115,6 +126,7 @@ public class MainActivity extends AppCompatActivity {
             getWindow().setHideOverlayWindows(true);
         }
 
+        setupClipboardProtection();
         buildUserInterface();
         setContentView(rootContainer);
 
@@ -133,6 +145,45 @@ public class MainActivity extends AppCompatActivity {
 
         startWatchdog();
         handleIncomingIntent(getIntent());
+    }
+
+    private void setupClipboardProtection() {
+        try {
+            clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboardManager != null) {
+                clipboardManager.addPrimaryClipChangedListener(clipListener);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void clearClipboard() {
+        if (isClearingClipboard) return;
+        try {
+            isClearingClipboard = true;
+            if (clipboardManager == null) {
+                clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            }
+            if (clipboardManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboardManager.clearPrimaryClip();
+                } else {
+                    clipboardManager.setPrimaryClip(ClipData.newPlainText("", ""));
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            isClearingClipboard = false;
+        }
+    }
+
+    // Tutup otomatis bilah menu seleksi teks (Salin / Bagikan / Telusuri) jika muncul saat ujian
+    @Override
+    public void onActionModeStarted(ActionMode mode) {
+        super.onActionModeStarted(mode);
+        if (isExamActive && mode != null) {
+            mode.finish();
+        }
     }
 
     @Override
@@ -382,6 +433,11 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setUserAgentString(settings.getUserAgentString() + " " + SECRET_UA);
 
+        // Matikan tekan-tahan (long-press) agar blok seleksi & salin teks tidak muncul
+        webView.setLongClickable(false);
+        webView.setOnLongClickListener(v -> true);
+        webView.setHapticFeedbackEnabled(false);
+
         webView.addJavascriptInterface(new ExamBridge(), "AndroidExam");
 
         CookieManager.getInstance().setAcceptCookie(true);
@@ -500,6 +556,7 @@ public class MainActivity extends AppCompatActivity {
         isExitDialogShowing = false;
         ignoreFocusLossUntil = System.currentTimeMillis() + 3000L;
 
+        clearClipboard();
         setAppBrightness(0.65f);
         enableImmersiveMode();
 
@@ -593,6 +650,7 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && isExamActive) {
             enableImmersiveMode();
+            clearClipboard();
         }
         boolean canCheckFocus = System.currentTimeMillis() > ignoreFocusLossUntil;
         if (isExamActive && !isLocked && !isExitDialogShowing && canCheckFocus && !hasFocus) {
@@ -629,12 +687,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void triggerLockdown(String reason) {
-        if (isLocked) return;
-        isLocked = true;
-        lockLayout.setVisibility(View.VISIBLE);
-        playAlarmBeep();
-
+    private void sendLogToSheet(String reason) {
         if (webView != null) {
             String safeReason = reason.replace("'", "\\'");
             webView.post(() -> webView.evaluateJavascript(
@@ -644,11 +697,20 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void triggerLockdown(String reason) {
+        if (isLocked) return;
+        isLocked = true;
+        lockLayout.setVisibility(View.VISIBLE);
+        playAlarmBeep();
+        sendLogToSheet(reason);
+    }
+
     private void unlockScreen() {
         ignoreFocusLossUntil = System.currentTimeMillis() + 2500L;
         isLocked = false;
         lockLayout.setVisibility(View.GONE);
         enableImmersiveMode();
+        clearClipboard();
         if (toneGenerator != null) {
             toneGenerator.stopTone();
         }
@@ -668,10 +730,21 @@ public class MainActivity extends AppCompatActivity {
         if (isExitDialogShowing) return;
         isExitDialogShowing = true;
 
+        String warningMessage =
+                "Identitas & ID Perangkat HP Anda tercatat di server pengawas:\n" +
+                currentStudentLabel + "\n\n" +
+                "1. Pastikan Anda SUDAH menekan tombol KIRIM (Submit) di bagian paling bawah soal.\n" +
+                "2. Jika Anda terus keluar-masuk sesi ujian, sistem mendeteksi log aktivitas keluar-masuk tidak normal pada perangkat Anda.\n" +
+                "3. SANKSI SISTEM: Apabila terdeteksi aktivitas keluar-masuk tidak normal, otomatis sistem membuat nilai ujian Anda menjadi 0 (NOL) di rekap nilai guru dan panitia.\n\n" +
+                "Apakah Anda yakin sudah menekan KIRIM dan ingin keluar sekarang?";
+
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Keluar dari Ujian?")
-                .setMessage("Pastikan Anda sudah menekan tombol KIRIM di bagian bawah Google Form.\n\nJika keluar sekarang, sesi soal ini akan ditutup.")
+                .setTitle("PERINGATAN SISTEM KEAMANAN UJIAN!")
+                .setMessage(warningMessage)
                 .setPositiveButton("Ya, Keluar", (d, which) -> {
+                    sendLogToSheet("Menekan tombol Keluar Ujian.");
+                    clearClipboard();
+
                     isExitDialogShowing = false;
                     isExamActive = false;
                     isLocked = false;
@@ -682,10 +755,16 @@ public class MainActivity extends AppCompatActivity {
                         stopLockTask();
                     } catch (Exception ignored) {
                     }
-                    webView.loadUrl("about:blank");
                     examLayout.setVisibility(View.GONE);
                     lockLayout.setVisibility(View.GONE);
                     homeLayout.setVisibility(View.VISIBLE);
+
+                    // Beri jeda 800ms sebelum mengosongkan WebView agar pengiriman log keluar selesai terkirim
+                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                        if (!isExamActive && webView != null) {
+                            webView.loadUrl("about:blank");
+                        }
+                    }, 800);
                 })
                 .setNegativeButton("Batal", (d, which) -> {
                     isExitDialogShowing = false;
@@ -703,6 +782,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        try {
+            if (clipboardManager != null) {
+                clipboardManager.removePrimaryClipChangedListener(clipListener);
+            }
+        } catch (Exception ignored) {
+        }
         if (watchdogHandler != null) {
             watchdogHandler.removeCallbacksAndMessages(null);
         }
