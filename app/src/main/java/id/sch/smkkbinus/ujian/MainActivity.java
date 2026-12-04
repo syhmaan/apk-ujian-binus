@@ -56,6 +56,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String ALLOWED_DOMAIN = "https://ujian.smkkbinus.sch.id";
     private static final String SECRET_UA = "SMKBINUS-EXAM-2026";
+    private static final int APP_VERSION = 2; // Naikkan ke 3, 4, dst. tiap kali update keamanan APK
 
     private volatile String currentPinPengawas = "2026";
     private volatile boolean openedFromLink = false;
@@ -418,6 +419,11 @@ public class MainActivity extends AppCompatActivity {
             if (newPin != null && !newPin.trim().isEmpty()) {
                 currentPinPengawas = newPin.trim();
             }
+        }
+
+        @JavascriptInterface
+        public int getAppVersion() {
+            return APP_VERSION;
         }
 
         @JavascriptInterface
