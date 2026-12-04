@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -57,6 +58,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String SECRET_UA = "SMKBINUS-EXAM-2026";
 
     private volatile String currentPinPengawas = "2026";
+    private volatile boolean openedFromLink = false;
     private String currentStudentLabel = "PESERTA UJIAN";
 
     private FrameLayout rootContainer;
@@ -83,6 +85,7 @@ public class MainActivity extends AppCompatActivity {
                 if (result.getContents() != null) {
                     String scanned = result.getContents().trim();
                     if (scanned.startsWith(ALLOWED_DOMAIN)) {
+                        openedFromLink = false;
                         startExamSession(scanned);
                     } else {
                         Toast.makeText(this, "QR Code ditolak! Gunakan barcode resmi ujian SMK BINUS.", Toast.LENGTH_LONG).show();
@@ -114,7 +117,6 @@ public class MainActivity extends AppCompatActivity {
         buildUserInterface();
         setContentView(rootContainer);
 
-        // Blokir total tombol Back dan swipe dari tepi kanan/kiri layar saat ujian berlangsung
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -129,6 +131,26 @@ public class MainActivity extends AppCompatActivity {
         });
 
         startWatchdog();
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            if (isExamActive || isLocked) return;
+            String url = intent.getData().toString().trim();
+            if (url.startsWith(ALLOWED_DOMAIN)) {
+                openedFromLink = true;
+                startExamSession(url);
+            }
+        }
     }
 
     @Override
@@ -146,7 +168,6 @@ public class MainActivity extends AppCompatActivity {
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(Color.parseColor("#060E24"));
 
-        // Nonaktifkan area gestur swipe tepi kanan & kiri pada Android 10+
         rootContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 int w = right - left;
@@ -196,7 +217,7 @@ public class MainActivity extends AppCompatActivity {
         card.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("Pastikan fitur belah layar (split-screen) dan aplikasi mengambang dalam keadaan mati sebelum memindai QR Code.");
+        desc.setText("Pastikan fitur belah layar (split-screen) dan aplikasi mengambang dalam keadaan mati sebelum memulai ujian.");
         desc.setTextColor(Color.parseColor("#CBD5E1"));
         desc.setTextSize(13f);
         desc.setGravity(Gravity.CENTER);
@@ -397,6 +418,31 @@ public class MainActivity extends AppCompatActivity {
             if (newPin != null && !newPin.trim().isEmpty()) {
                 currentPinPengawas = newPin.trim();
             }
+        }
+
+        @JavascriptInterface
+        public boolean isOpenedFromLink() {
+            return openedFromLink;
+        }
+
+        @JavascriptInterface
+        public void rejectLinkMode() {
+            runOnUiThread(() -> {
+                isExamActive = false;
+                isLocked = false;
+                openedFromLink = false;
+                setAppBrightness(-1.0f);
+                disableImmersiveMode();
+                try {
+                    stopLockTask();
+                } catch (Exception ignored) {
+                }
+                webView.loadUrl("about:blank");
+                examLayout.setVisibility(View.GONE);
+                lockLayout.setVisibility(View.GONE);
+                homeLayout.setVisibility(View.VISIBLE);
+                Toast.makeText(MainActivity.this, "Mode Ujian Resmi aktif! Wajib Scan QR Code langsung dari aplikasi ini.", Toast.LENGTH_LONG).show();
+            });
         }
 
         @JavascriptInterface
@@ -623,6 +669,7 @@ public class MainActivity extends AppCompatActivity {
                     isExitDialogShowing = false;
                     isExamActive = false;
                     isLocked = false;
+                    openedFromLink = false;
                     setAppBrightness(-1.0f);
                     disableImmersiveMode();
                     try {
